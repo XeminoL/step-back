@@ -11,11 +11,12 @@ const params = await (await fetch("params.json")).json();
 const model = loadModel(params);
 const warp = createWarp($("view"));
 const vision = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
-const landmarker = await FaceLandmarker.createFromOptions(vision, {
-  baseOptions: { modelAssetPath: MODEL_URL },
+const createLandmarker = (delegate) => FaceLandmarker.createFromOptions(vision, {
+  baseOptions: { modelAssetPath: MODEL_URL, delegate },
   runningMode: "IMAGE",
   numFaces: 1,
 });
+const landmarker = await createLandmarker("GPU").catch(() => createLandmarker("CPU"));
 
 let state = null;
 let stream = null;
@@ -79,8 +80,19 @@ async function startCamera() {
   await landmarker.setOptions({ runningMode: "VIDEO" });
   smooth = null;
   let frames = 0, since = performance.now(), reported = 0;
+  let fresh = true;
+  const mark = () => {
+    fresh = true;
+    if (stream) video.requestVideoFrameCallback(mark);
+  };
+  if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(mark);
   const loop = () => {
     if (!stream) return;
+    if (!fresh) {
+      requestAnimationFrame(loop);
+      return;
+    }
+    fresh = !video.requestVideoFrameCallback;
     frames++;
     if (performance.now() - since > 1000) {
       document.body.dataset.fps = (1000 * frames / (performance.now() - since)).toFixed(1);
