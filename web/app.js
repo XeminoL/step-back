@@ -5,12 +5,17 @@ import { lens } from "./exif.js";
 import { createWarp } from "./warp.js";
 
 const MODEL_URL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
+const WASM_URL = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+const LANDMARK_COUNT = 478;
+const REPORT_EVERY_MS = 250;
+const SMOOTHING = 0.9;
+const CHI2_95 = 3.84;
 
 const $ = (id) => document.getElementById(id);
 const params = await (await fetch("params.json")).json();
 const model = loadModel(params);
 const warp = createWarp($("view"));
-const vision = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+const vision = await FilesetResolver.forVisionTasks(WASM_URL);
 const createLandmarker = (delegate) => FaceLandmarker.createFromOptions(vision, {
   baseOptions: { modelAssetPath: MODEL_URL, delegate },
   runningMode: "IMAGE",
@@ -25,7 +30,7 @@ let showOriginal = false;
 
 function pixels(result, width, height) {
   if (!result.faceLandmarks.length) return null;
-  const points = new Float64Array(956);
+  const points = new Float64Array(2 * LANDMARK_COUNT);
   result.faceLandmarks[0].forEach((p, k) => {
     points[2 * k] = p.x * width;
     points[2 * k + 1] = p.y * height;
@@ -40,12 +45,12 @@ function render() {
   warp.draw(state.image, state.width, state.height, from, to, depth);
 }
 
-function report(d) {
-  const [lo, hi] = interval(d.w, d.u);
-  const cm = 100 / d.w;
+function report(measurement) {
+  const [lo, hi] = interval(measurement.w, measurement.u);
+  const cm = 100 / measurement.w;
   $("taken").textContent = `Taken from about ${Math.round(cm)} cm (95%: ${Math.round(lo / 10)} to ${Math.round(hi / 10)} cm)`;
-  $("note").textContent = d.focalKnown ? "" : "No lens data in this picture, so the camera is assumed to be a typical phone or laptop one.";
-  if (d.chi2 > 3.84) $("note").textContent += " The face shape and the eye size disagree about the distance; treat it with care.";
+  $("note").textContent = measurement.focalKnown ? "" : "No lens data in this picture, so the camera is assumed to be a typical phone or laptop one.";
+  if (measurement.chi2 > CHI2_95) $("note").textContent += " The face shape and the eye size disagree about the distance; treat it with care.";
 }
 
 async function openPhoto(file) {
@@ -61,14 +66,14 @@ async function openPhoto(file) {
     $("taken").textContent = "No face found in this picture.";
     return;
   }
-  const d = measure(model, params, points, image.naturalWidth, image.naturalHeight, focal);
-  state = { image, width: image.naturalWidth, height: image.naturalHeight, points, w: d.w };
-  report(d);
+  const measurement = measure(model, params, points, image.naturalWidth, image.naturalHeight, focal);
+  state = { image, width: image.naturalWidth, height: image.naturalHeight, points, w: measurement.w };
+  report(measurement);
   render();
 }
 
 function stopCamera() {
-  if (stream) stream.getTracks().forEach((t) => t.stop());
+  if (stream) stream.getTracks().forEach((track) => track.stop());
   stream = null;
 }
 
@@ -101,10 +106,10 @@ async function startCamera() {
     }
     const points = pixels(landmarker.detectForVideo(video, performance.now()), video.videoWidth, video.videoHeight);
     if (points) {
-      const d = measure(model, params, points, video.videoWidth, video.videoHeight, null);
-      smooth = smooth ? { ...d, w: 0.9 * smooth.w + 0.1 * d.w } : d;
+      const measurement = measure(model, params, points, video.videoWidth, video.videoHeight, null);
+      smooth = smooth ? { ...measurement, w: SMOOTHING * smooth.w + (1 - SMOOTHING) * measurement.w } : measurement;
       state = { image: video, width: video.videoWidth, height: video.videoHeight, points, w: smooth.w };
-      if (performance.now() - reported > 250) {
+      if (performance.now() - reported > REPORT_EVERY_MS) {
         report(smooth);
         reported = performance.now();
       }
@@ -115,7 +120,7 @@ async function startCamera() {
   loop();
 }
 
-$("photo").addEventListener("change", (e) => e.target.files[0] && openPhoto(e.target.files[0]));
+$("photo").addEventListener("change", (event) => event.target.files[0] && openPhoto(event.target.files[0]));
 $("live").addEventListener("click", () => (stream ? stopCamera() : startCamera()));
 $("distance").addEventListener("input", () => {
   $("distanceValue").textContent = `${$("distance").value} cm`;
@@ -126,10 +131,10 @@ for (const [event, value] of [["pointerdown", true], ["pointerup", false], ["poi
 }
 $("save").addEventListener("click", () => {
   $("view").toBlob((blob) => {
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = "step-back.png";
-    a.click();
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = "step-back.png";
+    link.click();
   });
 });
 $("status").textContent = "";

@@ -1,3 +1,7 @@
+const LEFT_IRIS = [469, 471], RIGHT_IRIS = [474, 476];
+const UNKNOWN_FOCAL_35 = [28, 4];
+const FULL_FRAME_DIAGONAL = 43.267;
+
 export function similarity(source, target, weights) {
   let total = 0, msx = 0, msy = 0, mtx = 0, mty = 0;
   for (let k = 0; k < weights.length; k++) {
@@ -27,9 +31,9 @@ export function similarity(source, target, weights) {
 export function project(shape, depth, w, tx = 0, ty = 0) {
   const out = new Float64Array(shape.length);
   for (let k = 0; k < depth.length; k++) {
-    const d = 1 + depth[k] * w;
-    out[2 * k] = (shape[2 * k] + depth[k] * tx) / d;
-    out[2 * k + 1] = (shape[2 * k + 1] + depth[k] * ty) / d;
+    const stretch = 1 + depth[k] * w;
+    out[2 * k] = (shape[2 * k] + depth[k] * tx) / stretch;
+    out[2 * k + 1] = (shape[2 * k + 1] + depth[k] * ty) / stretch;
   }
   return out;
 }
@@ -50,8 +54,8 @@ export function align(model, points, w, rounds = 3) {
   let tx = 0, ty = 0, t, local;
   let norm = 0;
   for (let k = 0; k < n; k++) {
-    const a = depth[k] / (1 + depth[k] * w);
-    norm += weights[k] * a * a;
+    const lever = depth[k] / (1 + depth[k] * w);
+    norm += weights[k] * lever * lever;
   }
   for (let r = 0; r < rounds; r++) {
     t = similarity(project(shape, depth, w, tx, ty), points, weights);
@@ -59,10 +63,10 @@ export function align(model, points, w, rounds = 3) {
     if (norm <= 1e-12) { tx = 0; ty = 0; continue; }
     let sx = 0, sy = 0;
     for (let k = 0; k < n; k++) {
-      const d = 1 + depth[k] * w;
-      const a = depth[k] / d;
-      sx += weights[k] * a * (local[2 * k] - shape[2 * k] / d);
-      sy += weights[k] * a * (local[2 * k + 1] - shape[2 * k + 1] / d);
+      const stretch = 1 + depth[k] * w;
+      const lever = depth[k] / stretch;
+      sx += weights[k] * lever * (local[2 * k] - shape[2 * k] / stretch);
+      sy += weights[k] * lever * (local[2 * k + 1] - shape[2 * k + 1] / stretch);
     }
     tx = sx / norm; ty = sy / norm;
   }
@@ -96,28 +100,28 @@ export function estimate(model, points, lo = 0, hi = 4, steps = 401) {
 }
 
 export function correct(model, points, w, target, tilt = null) {
-  const f = align(model, points, w);
-  const tx = tilt ? tilt[0] : f.tx, ty = tilt ? tilt[1] : f.ty;
+  const fit = align(model, points, w);
+  const tx = tilt ? tilt[0] : fit.tx, ty = tilt ? tilt[1] : fit.ty;
   const { depth } = model;
   const out = new Float64Array(points.length);
   for (let k = 0; k < depth.length; k++) {
-    const a = 1 + depth[k] * w, b = 1 + depth[k] * target;
-    const x = (f.local[2 * k] * a - depth[k] * f.tx + depth[k] * tx) / b;
-    const y = (f.local[2 * k + 1] * a - depth[k] * f.ty + depth[k] * ty) / b;
-    out[2 * k] = f.scale * (f.c * x - f.s * y) + f.ox;
-    out[2 * k + 1] = f.scale * (f.s * x + f.c * y) + f.oy;
+    const stretchNow = 1 + depth[k] * w, stretchTarget = 1 + depth[k] * target;
+    const x = (fit.local[2 * k] * stretchNow - depth[k] * fit.tx + depth[k] * tx) / stretchTarget;
+    const y = (fit.local[2 * k + 1] * stretchNow - depth[k] * fit.ty + depth[k] * ty) / stretchTarget;
+    out[2 * k] = fit.scale * (fit.c * x - fit.s * y) + fit.ox;
+    out[2 * k + 1] = fit.scale * (fit.s * x + fit.c * y) + fit.oy;
   }
   return out;
 }
 
 export function mover(model, points, w, target) {
-  const f = align(model, points, w);
+  const fit = align(model, points, w);
   return (x, y, depth) => {
-    const px = x - f.ox, py = y - f.oy;
-    const lx = (f.c * px + f.s * py) / f.scale, ly = (-f.s * px + f.c * py) / f.scale;
-    const r = (1 + depth * w) / (1 + depth * target);
-    const mx = lx * r, my = ly * r;
-    return [f.scale * (f.c * mx - f.s * my) + f.ox, f.scale * (f.s * mx + f.c * my) + f.oy];
+    const px = x - fit.ox, py = y - fit.oy;
+    const lx = (fit.c * px + fit.s * py) / fit.scale, ly = (-fit.s * px + fit.c * py) / fit.scale;
+    const ratio = (1 + depth * w) / (1 + depth * target);
+    const mx = lx * ratio, my = ly * ratio;
+    return [fit.scale * (fit.c * mx - fit.s * my) + fit.ox, fit.scale * (fit.s * mx + fit.c * my) + fit.oy];
   };
 }
 
@@ -128,20 +132,18 @@ export function loadModel(params) {
   return { shape, depth, weights };
 }
 
-const LEFT = [469, 471], RIGHT = [474, 476];
-
 export function irisPixels(points) {
-  const d = (a, b) => Math.hypot(points[2 * a] - points[2 * b], points[2 * a + 1] - points[2 * b + 1]);
-  return [d(...LEFT), d(...RIGHT)];
+  const width = (a, b) => Math.hypot(points[2 * a] - points[2 * b], points[2 * a + 1] - points[2 * b + 1]);
+  return [width(...LEFT_IRIS), width(...RIGHT_IRIS)];
 }
 
 export function scaleDistance(params, focalPx, focalPxSd, left, right, focalMm = 0, offset = { mm: 0, sd: 10 }) {
   const { mm, sdMm, pixelNoise, inflate } = params.iris;
   const iris = (left + right) / 2;
-  const s = focalPx * mm / iris + focalMm;
-  const z = s + offset.mm;
+  const thinLens = focalPx * mm / iris + focalMm;
+  const z = thinLens + offset.mm;
   const rel = Math.hypot(sdMm / mm, pixelNoise) * inflate;
-  const u = Math.hypot(s * rel, s * focalPxSd / focalPx, offset.sd);
+  const u = Math.hypot(thinLens * rel, thinLens * focalPxSd / focalPx, offset.sd);
   return { z, u };
 }
 
@@ -159,10 +161,10 @@ export function combine(w1, u1, w2, u2) {
 export function interval(w, u, draws = 20000, level = 0.95, random = Math.random) {
   const z = [];
   for (let i = 0; i < draws; i += 2) {
-    const r = Math.sqrt(-2 * Math.log(1 - random())), t = 2 * Math.PI * random();
-    for (const g of [r * Math.cos(t), r * Math.sin(t)]) {
-      const s = w + u * g;
-      if (s > 0) z.push(1000 / s);
+    const radius = Math.sqrt(-2 * Math.log(1 - random())), angle = 2 * Math.PI * random();
+    for (const gauss of [radius * Math.cos(angle), radius * Math.sin(angle)]) {
+      const sample = w + u * gauss;
+      if (sample > 0) z.push(1000 / sample);
     }
   }
   z.sort((a, b) => a - b);
@@ -171,9 +173,6 @@ export function interval(w, u, draws = 20000, level = 0.95, random = Math.random
   for (let i = 0; i + k - 1 < z.length; i++) if (z[i + k - 1] - z[i] < z[best + k - 1] - z[best]) best = i;
   return [z[best], z[best + k - 1]];
 }
-
-const UNKNOWN_FOCAL_35 = [28, 4];
-const FULL_FRAME_DIAGONAL = 43.267;
 
 export function fastEstimate(model, points) {
   const coarse = estimate(model, points, 0, 4, 41);

@@ -31,13 +31,13 @@ def thin_lens_distance(focal_mm, focal_px, iris_px):
 def fit_lens(focal_mm, focal_px, left, right, true_mm):
     iris = 0.5 * (left + right)
     pixel_noise = np.std((left - right) / (left + right) * 2.0) / np.sqrt(2.0) / np.sqrt(2.0)
-    s = thin_lens_distance(focal_mm, focal_px, iris)
+    thin_lens = thin_lens_distance(focal_mm, focal_px, iris)
     u_rel = np.hypot(IRIS_SD_MM / IRIS_MM, pixel_noise)
     weight = 1.0 / (true_mm * u_rel) ** 2
     design = np.column_stack([np.ones_like(focal_mm), focal_mm])
     root = np.sqrt(weight)
-    coef, *_ = np.linalg.lstsq(design * root[:, None], (true_mm - s) * root, rcond=None)
-    chi2 = float(np.sum(weight * (true_mm - s - design @ coef) ** 2))
+    coef, *_ = np.linalg.lstsq(design * root[:, None], (true_mm - thin_lens) * root, rcond=None)
+    chi2 = float(np.sum(weight * (true_mm - thin_lens - design @ coef) ** 2))
     nu = true_mm.size - 2
     inflate = max(1.0, np.sqrt(chi2 / nu))
     cov = np.linalg.inv(design.T @ (design * weight[:, None])) * inflate ** 2
@@ -46,12 +46,12 @@ def fit_lens(focal_mm, focal_px, left, right, true_mm):
 
 def scale_distance(lens, focal_mm, focal_px, left, right):
     iris = 0.5 * (left + right)
-    s = thin_lens_distance(focal_mm, focal_px, iris)
-    z = s + lens.a_mm + lens.b * focal_mm
+    thin_lens = thin_lens_distance(focal_mm, focal_px, iris)
+    z = thin_lens + lens.a_mm + lens.b * focal_mm
     u_rel = np.hypot(IRIS_SD_MM / IRIS_MM, lens.pixel_noise) * lens.inflate
-    g = np.array([1.0, focal_mm])
-    u_offset = np.sqrt(g @ lens.cov @ g)
-    u = np.hypot(s * u_rel, u_offset)
+    gradient = np.array([1.0, focal_mm])
+    u_offset = np.sqrt(gradient @ lens.cov @ gradient)
+    u = np.hypot(thin_lens * u_rel, u_offset)
     return z, u
 
 

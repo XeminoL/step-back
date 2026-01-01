@@ -1,6 +1,7 @@
 const TAGS = { focal: 0x920a, focal35: 0xa405, planeX: 0xa20e, planeUnit: 0xa210 };
 const EXIF_POINTER = 0x8769;
 const UNIT_MM = { 2: 25.4, 3: 10, 4: 1 };
+const EXIF_HEADER = 0x45786966;
 
 function value(view, start, entry, little) {
   const type = view.getUint16(entry + 2, little);
@@ -26,12 +27,12 @@ function readIfd(view, start, offset, little, found) {
 export function lens(buffer) {
   const view = new DataView(buffer);
   if (view.getUint16(0) !== 0xffd8) return null;
-  let p = 2;
-  while (p + 4 < view.byteLength) {
-    const marker = view.getUint16(p);
-    const size = view.getUint16(p + 2);
-    if (marker === 0xffe1 && view.getUint32(p + 4) === 0x45786966) {
-      const start = p + 10;
+  let offset = 2;
+  while (offset + 4 < view.byteLength) {
+    const marker = view.getUint16(offset);
+    const size = view.getUint16(offset + 2);
+    if (marker === 0xffe1 && view.getUint32(offset + 4) === EXIF_HEADER) {
+      const start = offset + 10;
       const little = view.getUint16(start) === 0x4949;
       const found = {};
       try {
@@ -46,7 +47,7 @@ export function lens(buffer) {
       return found.focal35 ? { mm: found.focal35, px: null } : null;
     }
     if ((marker & 0xff00) !== 0xff00) break;
-    p += 2 + size;
+    offset += 2 + size;
   }
   return null;
 }

@@ -1,21 +1,18 @@
-import sys
-from pathlib import Path
-
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from common import LANDMARK_COUNT
 from stepback import cmdp, landmarks
 
-data = cmdp.load()
+dataset = cmdp.load()
 detector = landmarks.landmarker()
-persons, distances = data.paths.shape
-points = np.full((persons, distances, 478, 2), np.nan)
-for i in range(persons):
-    for j in range(distances):
-        found = landmarks.detect(detector, data.paths[i, j])
+people, shots = dataset.paths.shape
+points = np.full((people, shots, LANDMARK_COUNT, 2), np.nan)
+for person in range(people):
+    for shot in range(shots):
+        found = landmarks.detect(detector, dataset.paths[person, shot])
         if found is not None:
-            points[i, j] = found
-    print(i, flush=True)
+            points[person, shot] = found
+    print(person, flush=True)
 missing = np.isnan(points[..., 0, 0]).sum()
 np.savez_compressed(cmdp.ROOT / "landmarks.npz", points=points)
 print("missing", missing)

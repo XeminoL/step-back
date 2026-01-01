@@ -22,5 +22,4 @@ def detect(detector, path):
     if not result.face_landmarks:
         return None
     points = result.face_landmarks[0]
-    xy = np.array([[p.x * image.width, p.y * image.height] for p in points])
-    return xy
+    return np.array([[p.x * image.width, p.y * image.height] for p in points])

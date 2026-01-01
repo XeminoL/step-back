@@ -1,37 +1,31 @@
-import sys
-from pathlib import Path
-
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from common import FAR, inverse_distances, landmarks, mismatch, share_removed
 from stepback import cmdp, model
 
-data = cmdp.load()
-points = np.load(cmdp.ROOT / "landmarks.npz")["points"]
-w = 1000.0 / data.distances_mm
-fm = model.train(points[data.train], w)
-print("depth mm p1/p50/p99", np.round(1000 * np.percentile(fm.depth, [1, 50, 99]), 1))
+NEAR_SHOTS = (0, 1, 2)
+NEXT_TO_FAR = 5
 
+dataset = cmdp.load()
+points = landmarks()
+inverse = inverse_distances(dataset)
+face = model.train(points[dataset.train], inverse)
+shots = len(inverse)
+print("depth mm p1/p50/p99", np.round(1000 * np.percentile(face.depth, [1, 50, 99]), 1))
 
-def rms(a, b):
-    s, r, o = model.similarity(a, b, np.ones(len(a)))
-    return np.sqrt(np.mean(np.sum((s * a @ r.T + o - b) ** 2, axis=1))) / np.ptp(b[:, 0])
-
-
-est = np.array([[model.estimate(fm, points[i, j]) for j in range(7)] for i in data.test])
-for j in range(7):
-    e = est[:, j, 0]
-    print(f"{data.distances_mm[j] / 10:5.0f} cm: w true {w[j]:.2f} est median {np.median(e):.2f}, err sd {np.std(e - w[j]):.3f}, fit sigma {np.median(est[:, j, 1]):.3f}, chi2/nu {np.median(est[:, j, 2]):.2f}")
-floor = np.median([rms(points[i, 5], points[i, 6]) for i in data.test])
+estimates = np.array([[model.estimate(face, points[person, shot]) for shot in range(shots)] for person in dataset.test])
+for shot in range(shots):
+    found = estimates[:, shot, 0]
+    print(f"{dataset.distances_mm[shot] / 10:5.0f} cm: w true {inverse[shot]:.2f} est median {np.median(found):.2f}, err sd {np.std(found - inverse[shot]):.3f}, fit sigma {np.median(estimates[:, shot, 1]):.3f}, chi2/nu {np.median(estimates[:, shot, 2]):.2f}")
+floor = np.median([mismatch(points[i, NEXT_TO_FAR], points[i, FAR]) for i in dataset.test])
 print(f"floor 366 vs 488: {floor * 100:.2f}%")
-ex = lambda x: np.sqrt(max(x ** 2 - floor ** 2, 0))
-for j0 in (0, 1, 2):
+for near_shot in NEAR_SHOTS:
     before, after, oracle = [], [], []
-    for k, i in enumerate(data.test):
-        near, far = points[i, j0], points[i, 6]
-        tilt = fm.fit(far, w[6]).tilt
-        before.append(rms(near, far))
-        after.append(rms(model.correct(fm, near, est[k, j0, 0], w[6], tilt), far))
-        oracle.append(rms(model.correct(fm, near, w[j0], w[6], tilt), far))
-    b, a, o = np.median(before), np.median(after), np.median(oracle)
-    print(f"{data.distances_mm[j0] / 10:4.0f} cm -> 488: before {b * 100:.2f}% after {a * 100:.2f}% oracle {o * 100:.2f}%  removed {100 * (1 - ex(a) / ex(b)):.0f}% (oracle {100 * (1 - ex(o) / ex(b)):.0f}%)")
+    for row, person in enumerate(dataset.test):
+        near, far = points[person, near_shot], points[person, FAR]
+        tilt = face.fit(far, inverse[FAR]).tilt
+        before.append(mismatch(near, far))
+        after.append(mismatch(model.correct(face, near, estimates[row, near_shot, 0], inverse[FAR], tilt), far))
+        oracle.append(mismatch(model.correct(face, near, inverse[near_shot], inverse[FAR], tilt), far))
+    before_median, after_median, oracle_median = np.median(before), np.median(after), np.median(oracle)
+    print(f"{dataset.distances_mm[near_shot] / 10:4.0f} cm -> 488: before {before_median * 100:.2f}% after {after_median * 100:.2f}% oracle {oracle_median * 100:.2f}%  removed {100 * share_removed(before_median, after_median, floor):.0f}% (oracle {100 * share_removed(before_median, oracle_median, floor):.0f}%)")

@@ -36,14 +36,14 @@ class Fit:
 
 def align(shape, depth, points, inverse_distance, weights, rounds=3):
     tilt = np.zeros(2)
-    a = depth / (1.0 + depth * inverse_distance)
+    lever = depth / (1.0 + depth * inverse_distance)
     for _ in range(rounds):
         model = project(shape, depth, inverse_distance, tilt)
         scale, rotation, offset = similarity(model, points, weights)
         local = (points - offset) @ rotation / scale
         rest = local - shape / (1.0 + depth * inverse_distance)[:, None]
-        norm = np.sum(weights * a * a)
-        tilt = (weights * a) @ rest / norm if norm > 1e-12 else np.zeros(2)
+        norm = np.sum(weights * lever * lever)
+        tilt = (weights * lever) @ rest / norm if norm > 1e-12 else np.zeros(2)
     model = project(shape, depth, inverse_distance, tilt)
     scale, rotation, offset = similarity(model, points, weights)
     local = (points - offset) @ rotation / scale
@@ -66,14 +66,14 @@ class FaceModel:
 
 
 def fit_depths(views, inverse_distances, tilts, grid):
-    persons, distances, count, _ = views.shape
+    persons, _, count, _ = views.shape
     cost = np.zeros((count, grid.size))
-    for g, d in enumerate(grid):
-        a = 1.0 / (1.0 + d * inverse_distances)
+    for column, candidate in enumerate(grid):
+        shrink = 1.0 / (1.0 + candidate * inverse_distances)
         for i in range(persons):
-            v = views[i] - (d * a)[:, None, None] * tilts[i][:, None, :]
-            person = np.einsum("j,jkc->kc", a, v) / np.sum(a * a)
-            cost[:, g] += np.sum((v - a[:, None, None] * person[None]) ** 2, axis=(0, 2))
+            untilted = views[i] - (candidate * shrink)[:, None, None] * tilts[i][:, None, :]
+            person = np.einsum("j,jkc->kc", shrink, untilted) / np.sum(shrink * shrink)
+            cost[:, column] += np.sum((untilted - shrink[:, None, None] * person[None]) ** 2, axis=(0, 2))
     return grid[np.argmin(cost, axis=1)]
 
 
@@ -81,50 +81,50 @@ def train(points, inverse_distances, iterations=8, grid=np.linspace(-0.2, 0.2, 4
     persons, distances, count, _ = points.shape
     far = int(np.argmin(inverse_distances))
     weights = np.ones(count)
-    ref = points[0, far] - points[0, far].mean(axis=0)
-    ref /= np.sqrt(np.mean(np.sum(ref ** 2, axis=1)))
+    reference = points[0, far] - points[0, far].mean(axis=0)
+    reference /= np.sqrt(np.mean(np.sum(reference ** 2, axis=1)))
     depth = np.zeros(count)
-    shape = ref
+    shape = reference
     for _ in range(iterations):
         fits = [[align(shape, depth, points[i, j], inverse_distances[j], weights) for j in range(distances)] for i in range(persons)]
-        views = np.array([[f.local for f in row] for row in fits])
-        tilts = np.array([[f.tilt for f in row] for row in fits])
+        views = np.array([[fit.local for fit in row] for row in fits])
+        tilts = np.array([[fit.tilt for fit in row] for row in fits])
         depth = fit_depths(views, inverse_distances, tilts, grid)
-        a = 1.0 / (1.0 + depth[None, :] * inverse_distances[:, None])
-        clean = views - (depth[None, :] * a)[None, :, :, None] * tilts[:, :, None, :]
-        person = np.einsum("jk,ijkc->ikc", a, clean) / np.sum(a * a, axis=0)[None, :, None]
+        shrink = 1.0 / (1.0 + depth[None, :] * inverse_distances[:, None])
+        clean = views - (depth[None, :] * shrink)[None, :, :, None] * tilts[:, :, None, :]
+        person = np.einsum("jk,ijkc->ikc", shrink, clean) / np.sum(shrink * shrink, axis=0)[None, :, None]
         shape = person.mean(axis=0)
         center = shape.mean(axis=0)
         size = np.sqrt(np.mean(np.sum((shape - center) ** 2, axis=1)))
         shape = (shape - center) / size
         person = (person - center) / size
-        pred = a[None, :, :, None] * person[:, None]
-        noise = np.sqrt(np.mean(np.sum((clean / size - pred) ** 2, axis=3), axis=(0, 1)) / 2)
+        predicted = shrink[None, :, :, None] * person[:, None]
+        noise = np.sqrt(np.mean(np.sum((clean / size - predicted) ** 2, axis=3), axis=(0, 1)) / 2)
         spread = np.sqrt(np.mean(np.sum((person - shape) ** 2, axis=2), axis=0) / 2)
         weights = 1.0 / (noise ** 2 + spread ** 2)
     return FaceModel(shape=shape, depth=depth, noise=noise, spread=spread)
 
 
 def estimate(model, points, grid=np.linspace(0.0, 4.0, 401)):
-    chi = np.array([model.fit(points, w).chi2 for w in grid])
-    best = int(np.argmin(chi))
+    chi2 = np.array([model.fit(points, w).chi2 for w in grid])
+    best = int(np.argmin(chi2))
     dof = 2 * points.shape[0] - 7
     if 0 < best < grid.size - 1:
-        y0, y1, y2 = chi[best - 1], chi[best], chi[best + 1]
+        y0, y1, y2 = chi2[best - 1], chi2[best], chi2[best + 1]
         step = grid[1] - grid[0]
         curvature = (y0 - 2 * y1 + y2) / step ** 2
         w = grid[best] + 0.5 * (y0 - y2) / (y0 - 2 * y1 + y2) * step
         sigma = np.sqrt(2.0 / curvature) if curvature > 0 else np.inf
     else:
         w, sigma = grid[best], np.inf
-    return w, sigma, chi[best] / dof
+    return w, sigma, chi2[best] / dof
 
 
 def correct(model, points, inverse_distance, target_inverse_distance, target_tilt=None):
-    f = model.fit(points, inverse_distance)
-    tilt = f.tilt if target_tilt is None else np.asarray(target_tilt)
-    a = 1.0 + model.depth * inverse_distance
-    b = 1.0 + model.depth * target_inverse_distance
-    own = f.local * a[:, None] - model.depth[:, None] * f.tilt
-    moved = (own + model.depth[:, None] * tilt) / b[:, None]
-    return f.scale * moved @ f.rotation.T + f.offset
+    fit = model.fit(points, inverse_distance)
+    tilt = fit.tilt if target_tilt is None else np.asarray(target_tilt)
+    stretch_now = 1.0 + model.depth * inverse_distance
+    stretch_target = 1.0 + model.depth * target_inverse_distance
+    own = fit.local * stretch_now[:, None] - model.depth[:, None] * fit.tilt
+    moved = (own + model.depth[:, None] * tilt) / stretch_target[:, None]
+    return fit.scale * moved @ fit.rotation.T + fit.offset

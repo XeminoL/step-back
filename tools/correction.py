@@ -1,57 +1,44 @@
-import sys
-from pathlib import Path
-
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from common import FAR, fit_residual, inverse_distances, landmarks, mismatch, own_shape, share_removed
 from stepback import cmdp, distance, model
 
-data = cmdp.load()
-points = np.load(cmdp.ROOT / "landmarks.npz")["points"]
-sc = np.load(cmdp.ROOT / "scale.npz")
-cal = np.load(cmdp.ROOT / "calibration.npz")
-lens = distance.Lens(*cal["lens"][:2], cal["lens_cov"], *cal["lens"][2:])
-shape_cal = distance.ShapeCalibration(*cal["shape"])
-w = 1000.0 / data.distances_mm
-fm = model.train(points[data.train], w)
+NEAR_SHOTS = (0, 1, 2)
+
+dataset = cmdp.load()
+points = landmarks()
+focal = np.load(cmdp.ROOT / "scale.npz")
+calibration = np.load(cmdp.ROOT / "calibration.npz")
+lens = distance.Lens(*calibration["lens"][:2], calibration["lens_cov"], *calibration["lens"][2:])
+shape_calibration = distance.ShapeCalibration(*calibration["shape"])
+inverse = inverse_distances(dataset)
+face = model.train(points[dataset.train], inverse)
 left, right = distance.iris_pixels(points)
 
 
-def rms(a, b):
-    s, r, o = model.similarity(a, b, np.ones(len(a)))
-    return np.sqrt(np.mean(np.sum((s * a @ r.T + o - b) ** 2, axis=1))) / np.ptp(b[:, 0])
+def measured(person, shot):
+    raw_w, fit_sigma, _ = model.estimate(face, points[person, shot])
+    shape_w, shape_u = distance.shape_inverse_distance(shape_calibration, raw_w, fit_sigma)
+    focal_mm, focal_px = focal["f_mm"][person, shot], focal["f_px"][person, shot]
+    if np.isnan(focal_mm):
+        return shape_w
+    scale_z, scale_u = distance.scale_distance(lens, focal_mm, focal_px, left[person, shot], right[person, shot])
+    return distance.combine(shape_w, shape_u, 1000.0 / scale_z, 1000.0 * scale_u / scale_z ** 2)[0]
 
 
-def measured(i, j):
-    rw, fs, _ = model.estimate(fm, points[i, j])
-    w1, u1 = distance.shape_inverse_distance(shape_cal, rw, fs)
-    if np.isnan(sc["f_mm"][i, j]):
-        return w1
-    z2, uz2 = distance.scale_distance(lens, sc["f_mm"][i, j], sc["f_px"][i, j], left[i, j], right[i, j])
-    return distance.combine(w1, u1, 1000.0 / z2, 1000.0 * uz2 / z2 ** 2)[0]
-
-
-def residual(i, j, fits, person):
-    f = fits[j]
-    pred = model.project(person, fm.depth, w[j], f.tilt)
-    return np.sqrt(np.mean(np.sum((f.local - pred) ** 2, axis=1))) / np.ptp(pred[:, 0])
-
-
-far = 6
-for j0 in (0, 1, 2):
+for near_shot in NEAR_SHOTS:
     removed, removed_oracle, before_all, after_all = [], [], [], []
-    for i in data.test:
-        fits = [fm.fit(points[i, j], w[j]) for j in range(7)]
-        a = 1.0 + fm.depth[None, :] * w[:, None]
-        person = np.mean([f.local * a[j][:, None] - fm.depth[:, None] * f.tilt for j, f in enumerate(fits)], axis=0)
-        floor = np.hypot(residual(i, j0, fits, person), residual(i, far, fits, person))
-        tilt = fits[far].tilt
-        near = points[i, j0]
-        before = rms(near, points[i, far])
-        after = rms(model.correct(fm, near, measured(i, j0), w[far], tilt), points[i, far])
-        oracle = rms(model.correct(fm, near, w[j0], w[far], tilt), points[i, far])
-        ex = lambda x: np.sqrt(max(x ** 2 - floor ** 2, 0.0))
-        removed.append(1 - ex(after) / ex(before))
-        removed_oracle.append(1 - ex(oracle) / ex(before))
-        before_all.append(before); after_all.append(after)
-    print(f"{data.distances_mm[j0] / 10:4.0f} cm -> 488 cm: before {np.median(before_all) * 100:.2f}% after {np.median(after_all) * 100:.2f}%, perspective part removed median {np.median(removed) * 100:.0f}% (true distance {np.median(removed_oracle) * 100:.0f}%)")
+    for person in dataset.test:
+        fits = [face.fit(points[person, shot], inverse[shot]) for shot in range(len(inverse))]
+        own = own_shape(face, fits, inverse)
+        floor = np.hypot(fit_residual(face, fits[near_shot], own, inverse[near_shot]), fit_residual(face, fits[FAR], own, inverse[FAR]))
+        tilt = fits[FAR].tilt
+        near, far = points[person, near_shot], points[person, FAR]
+        before = mismatch(near, far)
+        after = mismatch(model.correct(face, near, measured(person, near_shot), inverse[FAR], tilt), far)
+        oracle = mismatch(model.correct(face, near, inverse[near_shot], inverse[FAR], tilt), far)
+        removed.append(share_removed(before, after, floor))
+        removed_oracle.append(share_removed(before, oracle, floor))
+        before_all.append(before)
+        after_all.append(after)
+    print(f"{dataset.distances_mm[near_shot] / 10:4.0f} cm -> 488 cm: before {np.median(before_all) * 100:.2f}% after {np.median(after_all) * 100:.2f}%, perspective part removed median {np.median(removed) * 100:.0f}% (true distance {np.median(removed_oracle) * 100:.0f}%)")

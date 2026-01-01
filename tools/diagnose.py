@@ -1,27 +1,24 @@
-import sys
-from pathlib import Path
-
 import numpy as np
-from mediapipe.tasks.python.vision import FaceLandmarksConnections as C
+from mediapipe.tasks.python.vision import FaceLandmarksConnections
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from common import FAR, LANDMARK_COUNT, inverse_distances, landmarks, mismatch, share_removed
 from stepback import cmdp, model
 
-data = cmdp.load()
-points = np.load(cmdp.ROOT / "landmarks.npz")["points"]
-w = 1000.0 / data.distances_mm
-fm = model.train(points[data.train], w)
-oval = sorted({c.start for c in C.FACE_LANDMARKS_FACE_OVAL} | {c.end for c in C.FACE_LANDMARKS_FACE_OVAL})
-inner = np.setdiff1d(np.arange(478), oval)
+NEAR = 0
+NEXT_TO_FAR = 5
+
+dataset = cmdp.load()
+points = landmarks()
+inverse = inverse_distances(dataset)
+face = model.train(points[dataset.train], inverse)
+oval_edges = FaceLandmarksConnections.FACE_LANDMARKS_FACE_OVAL
+oval = sorted({edge.start for edge in oval_edges} | {edge.end for edge in oval_edges})
+inner = np.setdiff1d(np.arange(LANDMARK_COUNT), oval)
 print("oval points", len(oval))
-def rms(a, b, idx):
-    s, r, o = model.similarity(a[idx], b[idx], np.ones(len(idx)))
-    return np.sqrt(np.mean(np.sum((s * a[idx] @ r.T + o - b[idx]) ** 2, axis=1))) / np.ptp(b[:, 0])
-for name, idx in (("all", np.arange(478)), ("inner", inner), ("oval", np.array(oval))):
-    floor = np.median([rms(points[i, 5], points[i, 6], idx) for i in data.test])
-    b = np.median([rms(points[i, 0], points[i, 6], idx) for i in data.test])
-    o = np.median([rms(model.correct(fm, points[i, 0], w[0], w[6]), points[i, 6], idx) for i in data.test])
-    ex = lambda x: np.sqrt(max(x * x - floor * floor, 0))
-    print(f"{name}: floor {floor*100:.2f} before {b*100:.2f} oracle {o*100:.2f} removed {100*(1-ex(o)/ex(b)):.0f}%")
-print("depth oval median mm", np.median(fm.depth[oval]) * 1000, "inner", np.median(fm.depth[inner]) * 1000)
-print("spread oval/inner", np.median(fm.spread[oval]) / np.median(fm.spread[inner]))
+for name, index in (("all", np.arange(LANDMARK_COUNT)), ("inner", inner), ("oval", np.array(oval))):
+    floor = np.median([mismatch(points[i, NEXT_TO_FAR], points[i, FAR], index) for i in dataset.test])
+    before = np.median([mismatch(points[i, NEAR], points[i, FAR], index) for i in dataset.test])
+    oracle = np.median([mismatch(model.correct(face, points[i, NEAR], inverse[NEAR], inverse[FAR]), points[i, FAR], index) for i in dataset.test])
+    print(f"{name}: floor {floor*100:.2f} before {before*100:.2f} oracle {oracle*100:.2f} removed {100*share_removed(before, oracle, floor):.0f}%")
+print("depth oval median mm", np.median(face.depth[oval]) * 1000, "inner", np.median(face.depth[inner]) * 1000)
+print("spread oval/inner", np.median(face.spread[oval]) / np.median(face.spread[inner]))

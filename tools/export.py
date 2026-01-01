@@ -1,42 +1,51 @@
 import json
-import sys
 from pathlib import Path
 
 import numpy as np
-from mediapipe.tasks.python.vision import FaceLandmarksConnections as C
+from mediapipe.tasks.python.vision import FaceLandmarksConnections
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from stepback import cmdp, model
+from common import inverse_distances, landmarks
+from stepback import cmdp, distance, model
 
-data = cmdp.load()
-points = np.load(cmdp.ROOT / "landmarks.npz")["points"]
-cal = np.load(cmdp.ROOT / "calibration.npz")
-fm = model.train(points[data.train], 1000.0 / data.distances_mm)
-oval = [(c.start, c.end) for c in C.FACE_LANDMARKS_FACE_OVAL]
-loop = [oval[0][0]]
-nxt = {a: b for a, b in oval}
-while nxt[loop[-1]] != loop[0]:
-    loop.append(nxt[loop[-1]])
-triangles = set()
-edges = [(c.start, c.end) for c in C.FACE_LANDMARKS_TESSELATION]
-adj = {}
-for a, b in edges:
-    adj.setdefault(a, set()).add(b)
-    adj.setdefault(b, set()).add(a)
-for a, b in edges:
-    for c in adj[a] & adj[b]:
-        triangles.add(tuple(sorted((a, b, c))))
+OUT = Path(__file__).resolve().parent.parent / "web" / "params.json"
+
+
+def oval_loop():
+    following = {edge.start: edge.end for edge in FaceLandmarksConnections.FACE_LANDMARKS_FACE_OVAL}
+    loop = [next(iter(following))]
+    while following[loop[-1]] != loop[0]:
+        loop.append(following[loop[-1]])
+    return loop
+
+
+def triangles():
+    edges = [(edge.start, edge.end) for edge in FaceLandmarksConnections.FACE_LANDMARKS_TESSELATION]
+    neighbours = {}
+    for start, end in edges:
+        neighbours.setdefault(start, set()).add(end)
+        neighbours.setdefault(end, set()).add(start)
+    return sorted({tuple(sorted((start, end, third))) for start, end in edges for third in neighbours[start] & neighbours[end]})
+
+
+def rounded(values, digits):
+    return np.round(values, digits).tolist()
+
+
+dataset = cmdp.load()
+calibration = np.load(cmdp.ROOT / "calibration.npz")
+face = model.train(landmarks()[dataset.train], inverse_distances(dataset))
+loop = oval_loop()
+mesh = triangles()
 params = {
-    "shape": np.round(fm.shape, 6).tolist(),
-    "depth": np.round(fm.depth, 6).tolist(),
-    "noise": np.round(fm.noise, 7).tolist(),
-    "spread": np.round(fm.spread, 7).tolist(),
-    "shapeCalibration": [round(float(x), 6) for x in cal["shape"]],
-    "iris": {"mm": 11.7, "sdMm": 0.46, "pixelNoise": round(float(cal["lens"][2]), 6), "inflate": round(float(cal["lens"][3]), 6)},
+    "shape": rounded(face.shape, 6),
+    "depth": rounded(face.depth, 6),
+    "noise": rounded(face.noise, 7),
+    "spread": rounded(face.spread, 7),
+    "shapeCalibration": [round(float(x), 6) for x in calibration["shape"]],
+    "iris": {"mm": distance.IRIS_MM, "sdMm": distance.IRIS_SD_MM, "pixelNoise": round(float(calibration["lens"][2]), 6), "inflate": round(float(calibration["lens"][3]), 6)},
     "oval": loop,
-    "triangles": sorted(triangles),
+    "triangles": mesh,
 }
-out = Path(__file__).resolve().parent.parent / "web" / "params.json"
-out.parent.mkdir(exist_ok=True)
-out.write_text(json.dumps(params, separators=(",", ":")))
-print("oval", len(loop), "triangles", len(triangles), "bytes", out.stat().st_size)
+OUT.parent.mkdir(exist_ok=True)
+OUT.write_text(json.dumps(params, separators=(",", ":")))
+print("oval", len(loop), "triangles", len(mesh), "bytes", OUT.stat().st_size)
