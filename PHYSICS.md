@@ -1,6 +1,5 @@
 # Physics used
 
-- Pinhole projection and perspective
 - Lateral magnification
 - Thin lens equation
 - Principal planes of a thick lens
@@ -10,8 +9,6 @@
 - Coverage interval by Monte Carlo
 - Weighted least squares
 - χ² and reduced χ²
-- Scaling uncertainty by the Birge ratio
-- Inverse-variance weighted mean
-- χ² consistency test between two measurements
+- Agreement of two results within their uncertainty
 - Systematic (common-mode) error
 - Calibration against known distances

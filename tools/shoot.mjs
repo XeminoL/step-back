@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { writeFileSync, mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -47,3 +47,13 @@ await new Promise((resolve) => root.addEventListener("open", resolve));
 const closed = new Promise((resolve) => root.addEventListener("close", resolve));
 root.send(JSON.stringify({ id: 1, method: "Browser.close" }));
 await closed;
+let removed = false;
+for (let tries = 60; tries > 0 && !removed; tries--) {
+  try {
+    rmSync(profile, { recursive: true, force: true });
+    removed = true;
+  } catch {
+    await sleep(500);
+  }
+}
+if (!removed) console.log("left behind:", profile);
