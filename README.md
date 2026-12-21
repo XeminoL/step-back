@@ -2,7 +2,7 @@
 
 Moves the camera back on a close-up selfie, after the fact, using the lens law.
 
-(docs/dots.gif)
+![](docs/dots.gif)
 
 ## Run
 
@@ -10,7 +10,7 @@ Double-click `run.cmd`, or serve the `web` folder.
 
 ## How
 
-(docs/how.svg)
+![](docs/how.svg)
 
 ## Build
 
